@@ -6,6 +6,10 @@
       Description: Inference profile for workshop AI application
       ModelSource:
         CopyFrom: arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-text-express-v1
+      InferenceProfileConfig:
+        Temperature: 0.7
+        TopP: 0.9
+        TopK: 50
       Tags:
         - Key: MyKEY
           Value: MyVALUE

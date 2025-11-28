@@ -1,0 +1,605 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'VPC Flow Logs and Traffic Analysis Lab'
+
+Parameters:
+  VpcCIDR:
+    Type: String
+    Default: '10.0.0.0/16'
+    Description: VPC CIDR Block
+  PublicSubnet1CIDR:
+    Type: String
+    Default: '10.0.1.0/24'
+    Description: Public Subnet CIDR Block in AZ1
+  PublicSubnet2CIDR:
+    Type: String
+    Default: '10.0.2.0/24'
+    Description: Public Subnet CIDR Block in AZ2
+  PrivateSubnet1CIDR:
+    Type: String
+    Default: '10.0.3.0/24'
+    Description: Private Subnet CIDR Block in AZ1
+  PrivateSubnet2CIDR:
+    Type: String
+    Default: '10.0.4.0/24'
+    Description: Private Subnet CIDR Block in AZ2
+  DatabaseSubnet1CIDR:
+    Type: String
+    Default: '10.0.5.0/24'
+    Description: Database Subnet CIDR Block in AZ1
+  DatabaseSubnet2CIDR:
+    Type: String
+    Default: '10.0.6.0/24'
+    Description: Database Subnet CIDR Block in AZ2
+  InstanceType:
+    Type: String
+    Default: t4g.micro
+    Description: EC2 instance type
+  LatestAL2AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: '/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-arm64'
+  FlowLogsBucketName:
+    Type: String
+    Description: 'Name of existing S3 bucket for VPC Flow Logs (without s3:// prefix)'
+    AllowedPattern: '^[a-z0-9][a-z0-9-]*[a-z0-9]$'
+    ConstraintDescription: 'Must be a valid S3 bucket name'
+
+Resources:
+  # VPC and Network Components
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags:
+        - Key: Name
+          Value: Flow-Logs-Lab-VPC
+        - Key: Project
+          Value: reInvent
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+
+  AttachGateway:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref VPC
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet1CIDR
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: Public-Subnet-AZ1
+        - Key: Project
+          Value: reInvent
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PublicSubnet2CIDR
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: Public-Subnet-AZ2
+        - Key: Project
+          Value: reInvent
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet1CIDR
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: Private-Subnet-AZ1
+        - Key: Project
+          Value: reInvent
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet2CIDR
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: Private-Subnet-AZ2
+        - Key: Project
+          Value: reInvent
+
+  DatabaseSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref DatabaseSubnet1CIDR
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: Database-Subnet-AZ1
+        - Key: Project
+          Value: reInvent
+
+  DatabaseSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref DatabaseSubnet2CIDR
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags:
+        - Key: Name
+          Value: Database-Subnet-AZ2
+        - Key: Project
+          Value: reInvent
+
+  NATGateway1EIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  NATGateway2EIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+
+  NATGateway1:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NATGateway1EIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+
+  NATGateway2:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NATGateway2EIP.AllocationId
+      SubnetId: !Ref PublicSubnet2
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: Public-RT
+        - Key: Project
+          Value: reInvent
+
+  PrivateRouteTable1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: Private-RT-AZ1
+        - Key: Project
+          Value: reInvent
+
+  PrivateRouteTable2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: Private-RT-AZ2
+        - Key: Project
+          Value: reInvent
+
+  PublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: AttachGateway
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: '0.0.0.0/0'
+      GatewayId: !Ref InternetGateway
+
+  PrivateRoute1:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable1
+      DestinationCidrBlock: '0.0.0.0/0'
+      NatGatewayId: !Ref NATGateway1
+
+  PrivateRoute2:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable2
+      DestinationCidrBlock: '0.0.0.0/0'
+      NatGatewayId: !Ref NATGateway2
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
+      RouteTableId: !Ref PublicRouteTable
+
+  PrivateSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable1
+
+  PrivateSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable2
+
+  # Security Groups
+  WebServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for web server
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: '0.0.0.0/0'  # Consider restricting to your IP
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: '0.0.0.0/0'
+
+  AppServerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for app server
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          SourceSecurityGroupId: !Ref WebServerSecurityGroup
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          SourceSecurityGroupId: !Ref WebServerSecurityGroup
+
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for database server
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          SourceSecurityGroupId: !Ref AppServerSecurityGroup
+
+  # IAM Roles
+  EC2Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: CloudFormationReadAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                Resource: '*'
+
+  EC2InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref EC2Role
+
+  # Flow Logs Configuration
+  FlowLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: vpc-flow-logs.amazonaws.com
+            Action: sts:AssumeRole
+
+  FlowLogsPolicy:
+    Type: AWS::IAM::RolePolicy
+    Properties:
+      PolicyName: FlowLogsDeliveryRolePolicy
+      RoleName: !Ref FlowLogsRole
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action:
+              - logs:CreateLogGroup
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - logs:DescribeLogGroups
+              - logs:DescribeLogStreams
+              - s3:GetBucketLocation
+              - s3:GetObject
+              - s3:ListBucket
+              - s3:ListBucketMultipartUploads
+              - s3:ListMultipartUploadParts
+              - s3:AbortMultipartUpload
+              - s3:CreateBucket
+              - s3:PutObject
+            Resource: '*'
+
+  # Note: Using existing S3 bucket provided via FlowLogsBucketName parameter
+
+  VPCFlowLogS3:
+    Type: AWS::EC2::FlowLog
+    Properties:
+      ResourceId: !Ref VPC
+      ResourceType: VPC
+      TrafficType: ALL
+      LogDestination: !Sub 'arn:aws:s3:::${FlowLogsBucketName}/vpc-flow-logs'
+      LogDestinationType: s3
+      DeliveryRoleArn: !GetAtt FlowLogsRole.Arn
+      LogFormat: '${version} ${account-id} ${interface-id} ${srcaddr} ${dstaddr} ${srcport} ${dstport} ${protocol} ${packets} ${bytes} ${start} ${end} ${action}'
+      DestinationOptions:
+        FileFormat: parquet
+        HiveCompatiblePartitions: true
+        PerHourPartition: false
+      Tags:
+        - Key: Project
+          Value: reInvent
+
+  # Note: Athena resources must be created manually in production account
+
+  # EC2 Instances
+  WebServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAL2AmiId
+      SubnetId: !Ref PublicSubnet1
+      SecurityGroupIds: 
+        - !Ref WebServerSecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y httpd awscli
+          systemctl start httpd
+          systemctl enable httpd
+          echo "<h1>Web Server in AZ1</h1>" > /var/www/html/index.html
+          
+          # Create large dummy files for data transfer
+          dd if=/dev/zero of=/var/www/html/10mb.bin bs=1M count=10
+          dd if=/dev/zero of=/var/www/html/100mb.bin bs=1M count=100
+          
+          # Create external traffic generator script
+          cat > /home/ec2-user/external-traffic-generator.sh << 'EOF'
+          #!/bin/bash
+          
+          # Get stack outputs
+          WEB1_IP=$(aws cloudformation describe-stacks --stack-name ${AWS::StackName} --region ${AWS::Region} --query 'Stacks[0].Outputs[?OutputKey==\`WebServer1PublicIP\`].OutputValue' --output text)
+          WEB2_IP=$(aws cloudformation describe-stacks --stack-name ${AWS::StackName} --region ${AWS::Region} --query 'Stacks[0].Outputs[?OutputKey==\`WebServer2PublicIP\`].OutputValue' --output text)
+          
+          echo "Starting high-volume external traffic generation..."
+          echo "Target: 25GB/day per server = 50GB/day total"
+          echo "Web Server 1 (AZ1): $WEB1_IP"
+          echo "Web Server 2 (AZ2): $WEB2_IP"
+          
+          # Generate high-volume traffic: 25GB/day = ~300KB/sec per server
+          while true; do
+              # Download 10MB files every 30 seconds = 20MB/min = 1.2GB/hour = 28.8GB/day per server
+              curl -s http://$WEB1_IP/10mb.bin > /dev/null 2>&1 || true
+              curl -s http://$WEB2_IP/10mb.bin > /dev/null 2>&1 || true
+              
+              echo "$(date): Downloaded 20MB (10MB from each AZ)"
+              sleep 30
+          done
+          EOF
+          
+          chmod +x /home/ec2-user/external-traffic-generator.sh
+          chown ec2-user:ec2-user /home/ec2-user/external-traffic-generator.sh
+          
+          # Start external traffic generator in background
+          nohup sudo -u ec2-user /home/ec2-user/external-traffic-generator.sh > /var/log/external-traffic-generator.log 2>&1 &
+      Tags:
+        - Key: Name
+          Value: Web-Server-AZ1
+        - Key: Project
+          Value: reInvent
+
+  WebServer2:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAL2AmiId
+      SubnetId: !Ref PublicSubnet2
+      SecurityGroupIds: 
+        - !Ref WebServerSecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          yum update -y
+          yum install -y httpd
+          systemctl start httpd
+          systemctl enable httpd
+          echo "<h1>Web Server in AZ2</h1>" > /var/www/html/index.html
+          
+          # Create large dummy files for data transfer
+          dd if=/dev/zero of=/var/www/html/10mb.bin bs=1M count=10
+          dd if=/dev/zero of=/var/www/html/100mb.bin bs=1M count=100
+      Tags:
+        - Key: Name
+          Value: Web-Server-AZ2
+        - Key: Project
+          Value: reInvent
+
+  AppServer1:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAL2AmiId
+      SubnetId: !Ref PrivateSubnet1
+      SecurityGroupIds: 
+        - !Ref AppServerSecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          yum update -y
+          yum install -y java-17-amazon-corretto awscli httpd
+          systemctl start httpd
+          systemctl enable httpd
+          
+          # Create large dummy files for inter-AZ transfers
+          dd if=/dev/zero of=/var/www/html/10mb.bin bs=1M count=10
+          dd if=/dev/zero of=/var/www/html/100mb.bin bs=1M count=100
+          
+          # Create traffic generator script for massive inter-AZ traffic
+          cat > /home/ec2-user/traffic-generator.sh << 'EOFSCRIPT'
+          #!/bin/bash
+          WEB1_IP=$(aws cloudformation describe-stacks --stack-name ${AWS::StackName} --region ${AWS::Region} --query 'Stacks[0].Outputs[?OutputKey==`WebServer1PublicIP`].OutputValue' --output text)
+          WEB2_IP=$(aws cloudformation describe-stacks --stack-name ${AWS::StackName} --region ${AWS::Region} --query 'Stacks[0].Outputs[?OutputKey==`WebServer2PublicIP`].OutputValue' --output text)
+          
+          echo "Starting high-volume inter-AZ traffic generation..."
+          echo "Target: 28.8GB/day inter-AZ + NAT traffic"
+          echo "Web Server 2 IP: $WEB2_IP"
+          
+          while true; do
+              # High-volume inter-AZ traffic (AZ1 to AZ2) - 10MB every 30 seconds
+              curl -s http://$WEB2_IP/10mb.bin > /dev/null 2>&1 || true
+              
+              # NAT Gateway traffic - 10MB every 30 seconds  
+              curl -s http://httpbin.org/bytes/10485760 > /dev/null 2>&1 || true
+              
+              echo "$(date): Generated 10MB inter-AZ + 10MB NAT traffic"
+              sleep 30
+          done
+          EOFSCRIPT
+          
+          chmod +x /home/ec2-user/traffic-generator.sh
+          chown ec2-user:ec2-user /home/ec2-user/traffic-generator.sh
+          
+          # Wait a bit for the stack to be fully ready
+          sleep 60
+          
+          # Start traffic generator in background
+          nohup sudo -u ec2-user /home/ec2-user/traffic-generator.sh > /var/log/traffic-generator.log 2>&1 &
+      Tags:
+        - Key: Name
+          Value: App-Server-AZ1
+        - Key: Project
+          Value: reInvent
+
+  AppServer2:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAL2AmiId
+      SubnetId: !Ref PrivateSubnet2
+      SecurityGroupIds: 
+        - !Ref AppServerSecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          yum update -y
+          yum install -y java-17-amazon-corretto httpd
+          systemctl start httpd
+          systemctl enable httpd
+          
+          # Create large dummy files for data transfers
+          dd if=/dev/zero of=/var/www/html/10mb.bin bs=1M count=10
+          dd if=/dev/zero of=/var/www/html/100mb.bin bs=1M count=100
+      Tags:
+        - Key: Name
+          Value: App-Server-AZ2
+        - Key: Project
+          Value: reInvent
+
+  DatabaseServer:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      ImageId: !Ref LatestAL2AmiId
+      SubnetId: !Ref DatabaseSubnet1
+      SecurityGroupIds: 
+        - !Ref DatabaseSecurityGroup
+      IamInstanceProfile: !Ref EC2InstanceProfile
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          yum update -y
+          yum install -y mariadb-server
+      Tags:
+        - Key: Name
+          Value: Database-Server
+        - Key: Project
+          Value: reInvent
+
+Outputs:
+  WebServer1PublicIP:
+    Description: Public IP of Web Server AZ1
+    Value: !GetAtt WebServer.PublicIp
+
+  WebServer2PublicIP:
+    Description: Public IP of Web Server AZ2
+    Value: !GetAtt WebServer2.PublicIp
+
+  AppServer1PrivateIP:
+    Description: Private IP of App Server AZ1
+    Value: !GetAtt AppServer1.PrivateIp
+
+  AppServer2PrivateIP:
+    Description: Private IP of App Server AZ2
+    Value: !GetAtt AppServer2.PrivateIp
+
+  DatabaseServerPrivateIP:
+    Description: Private IP of Database Server
+    Value: !GetAtt DatabaseServer.PrivateIp
+
+  VPCId:
+    Description: VPC ID
+    Value: !Ref VPC
+
+  FlowLogsBucketName:
+    Description: S3 Bucket for VPC Flow Logs
+    Value: !Ref FlowLogsBucketName
+
+  DemoQueries:
+    Description: Demo queries for cost analysis
+    Value: |
+      -- Top Data Transfer by Source/Destination
+      SELECT srcaddr, dstaddr, SUM(bytes) as total_bytes, SUM(bytes)/1024/1024/1024 as gb_transferred
+      FROM vpc_flow_logs WHERE dt >= '2025-09-26' GROUP BY srcaddr, dstaddr ORDER BY total_bytes DESC LIMIT 10;
+      
+      -- Inter-AZ Traffic Analysis  
+      SELECT 
+        CASE WHEN srcaddr LIKE '10.0.1.%' THEN 'AZ1-Public' WHEN srcaddr LIKE '10.0.3.%' THEN 'AZ1-Private' 
+             WHEN srcaddr LIKE '10.0.2.%' THEN 'AZ2-Public' WHEN srcaddr LIKE '10.0.4.%' THEN 'AZ2-Private' ELSE 'External' END as source_az,
+        CASE WHEN dstaddr LIKE '10.0.1.%' THEN 'AZ1-Public' WHEN dstaddr LIKE '10.0.3.%' THEN 'AZ1-Private'
+             WHEN dstaddr LIKE '10.0.2.%' THEN 'AZ2-Public' WHEN dstaddr LIKE '10.0.4.%' THEN 'AZ2-Private' ELSE 'External' END as dest_az,
+        SUM(bytes)/1024/1024 as mb_transferred FROM vpc_flow_logs WHERE dt >= '2025-09-26' GROUP BY 1, 2 ORDER BY mb_transferred DESC;
+      
+      -- NAT Gateway Cost Estimation
+      SELECT srcaddr, SUM(bytes)/1024/1024/1024 as gb_processed, SUM(bytes)/1024/1024/1024 * 0.045 as estimated_nat_cost_usd
+      FROM vpc_flow_logs WHERE dstaddr NOT LIKE '10.0.%' AND srcaddr LIKE '10.0.%' AND dt >= '2025-09-26' GROUP BY srcaddr ORDER BY gb_processed DESC;
