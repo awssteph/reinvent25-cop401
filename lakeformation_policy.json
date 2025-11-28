@@ -1,0 +1,50 @@
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Sid": "AllowLAkeFormationAccess",
+            "Effect": "Allow",
+            "Action": [
+                "lakeformation:GetDataAccess"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Sid": "AllowAthenaAccess",
+            "Effect": "Allow",
+            "Action": [
+                "athena:StartQueryExecution",
+                "athena:GetQueryExecution",
+                "athena:GetQueryResults",
+                "athena:GetQueryResultsStream",
+                "athena:StopQueryExecution",
+                "athena:ListQueryExecutions",
+                "athena:GetWorkGroup"
+            ],
+            "Resource": "arn:aws:athena:us-east-1:260990198475:workgroup/riv-app-team"
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "athena:ListWorkGroups"
+            ],
+            "Resource": "*"
+        },
+        {
+            "Sid": "AllowGlueCatalogAccess",
+            "Effect": "Allow",
+            "Action": [
+                "glue:GetDatabases",
+                "glue:GetDatabase",
+                "glue:GetTables",
+                "glue:GetTable",
+                "glue:GetPartitions"
+            ],
+            "Resource": [
+                "arn:aws:glue:us-east-1:260990198475:catalog",
+                "arn:aws:glue:us-east-1:260990198475:database/cid_data_export",
+                "arn:aws:glue:us-east-1:260990198475:table/cid_data_export/cur2"
+            ]
+        }
+    ]
+}
